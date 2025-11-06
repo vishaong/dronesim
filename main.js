@@ -133,6 +133,18 @@ const drone = {
     rotation: 0,
     speed: 0.3,
     rotationSpeed: 0.03,
+    // Roll maneuver state
+    isRolling: false,
+    rollDirection: 1, // 1 for right, -1 for left
+    rollProgress: 0,
+    rollSpeed: 0.15, // complete roll in ~1.3 seconds
+    rollDelay: 0, // cooldown between rolls
+    rollPrevOffset: 0,
+    rollLateralDistance: 2.0,
+    rollForwardDistance: 0.5,
+    // Roll inertia applied to velocity during roll (set at roll start)
+    rollInertia: new THREE.Vector3(0, 0, 0),
+    rollInertiaFactor: 0.6,
     // Hover animation state
     hoverOffset: 0,
     hoverSpeed: 0.002,
@@ -157,17 +169,37 @@ const drone = {
 
     // Physics controls setup
     function setupPhysicsControls() {
-        const parameters = ['bounceForce', 'drag', 'maxSpeed', 'collisionRestitution'];
+        const parameters = ['bounceForce', 'drag', 'maxSpeed', 'collisionRestitution', 'rollLateralDistance', 'rollForwardDistance', 'rollSpeed'];
     
         parameters.forEach(param => {
-            const slider = document.getElementById(param);
-            const valueDisplay = document.getElementById(`${param}-value`);
+            // map param names to DOM ids for roll params
+            const domIdMap = {
+                rollLateralDistance: 'rollLateral',
+                rollForwardDistance: 'rollForward',
+                rollSpeed: 'rollSpeed'
+            };
+            const domId = domIdMap[param] || param;
+            const slider = document.getElementById(domId);
+            const valueDisplay = document.getElementById(`${domId}-value`);
         
             slider.addEventListener('input', (e) => {
                 const value = parseFloat(e.target.value);
-                drone[param] = value;
+                // map back to drone property names for roll parameters
+                const dronePropMap = {
+                    rollLateral: 'rollLateralDistance',
+                    rollForward: 'rollForwardDistance',
+                    rollSpeed: 'rollSpeed'
+                };
+                const propName = dronePropMap[domId] || param;
+                drone[propName] = value;
                 valueDisplay.textContent = value.toFixed(2);
             });
+            // set initial display and ensure drone has value from slider if different
+            const initialVal = parseFloat(slider.value);
+            const dronePropMapInit = { rollLateral: 'rollLateralDistance', rollForward: 'rollForwardDistance', rollSpeed: 'rollSpeed' };
+            const propNameInit = dronePropMapInit[domId] || param;
+            drone[propNameInit] = initialVal;
+            if (valueDisplay) valueDisplay.textContent = initialVal.toFixed(2);
         });
     }
 
@@ -178,6 +210,21 @@ window.addEventListener('keydown', (e) => {
     keys[key] = true;
     if (key === 'v') toggleView();
     if (key === 'r') restartGame();
+    // Roll maneuvers (only start if not already rolling and cooldown is over)
+    if ((key === 'z' || key === 'c') && !drone.isRolling && drone.rollDelay <= 0) {
+        drone.isRolling = true;
+        drone.rollDirection = key === 'c' ? 1 : -1; // right roll for C, left for Z
+        drone.rollProgress = 0;
+        drone.rollDelay = 0.5; // set cooldown time
+        drone.rollPrevOffset = 0;
+        // compute inertia vector based on current orientation
+        const right = new THREE.Vector3(-1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), droneGroup.rotation.y);
+        const forward = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), droneGroup.rotation.y);
+        // scale inertia magnitude from distances (tunable): use a fraction so velocity impulse isn't excessive
+        const lateralMag = drone.rollLateralDistance * 0.35 * drone.rollDirection;
+        const forwardMag = drone.rollForwardDistance * 0.35;
+        drone.rollInertia.copy(right).multiplyScalar(lateralMag).add(forward.clone().multiplyScalar(forwardMag));
+    }
 });
 window.addEventListener('keyup', (e) => keys[e.key.toLowerCase()] = false);
 
@@ -196,7 +243,8 @@ drone.landingZone = null;
 drone.healRate = 20; // health per second while landed
 
 function checkCollisions() {
-    if (!drone.isAlive || drone.landed) return;
+    // Ignore collisions while landed or performing an evasive roll
+    if (!drone.isAlive || drone.landed || drone.isRolling) return;
 
     const droneBox = new THREE.Box3().setFromObject(droneGroup);
     const droneCenter = new THREE.Vector3();
@@ -484,10 +532,63 @@ function animate() {
     const wobbleX = Math.sin(drone.wobbleOffset) * drone.wobbleAmplitude;
     const wobbleZ = Math.cos(drone.wobbleOffset * 1.3) * drone.wobbleAmplitude;
     
-    // Apply micro-movements to drone position and rotation
-    droneGroup.position.y += hoverY;
-    droneGroup.rotation.x += wobbleX;
-    droneGroup.rotation.z += wobbleZ;
+    // Handle roll maneuver animation
+    if (drone.isRolling) {
+        // Progress the roll
+        drone.rollProgress += drone.rollSpeed;
+
+    // Compute lateral offset (use a monotonic ease so final offset remains)
+    const p = Math.min(1, drone.rollProgress);
+    // use sin(p * PI/2) to smoothly go from 0 -> 1 (final offset = distance)
+    const lateralOffset = Math.sin(p * Math.PI / 2) * drone.rollLateralDistance * drone.rollDirection;
+    const lateralDelta = lateralOffset - drone.rollPrevOffset;
+
+        // Compute world right vector (same convention used elsewhere)
+        const right = new THREE.Vector3(-1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), droneGroup.rotation.y);
+        droneGroup.position.add(right.multiplyScalar(lateralDelta));
+
+    // Forward/back offset for evasive motion (smoothly move forward during roll)
+    const forwardOffset = Math.sin(p * Math.PI / 2) * drone.rollForwardDistance;
+        const forwardVec = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), droneGroup.rotation.y);
+        // Apply forward delta similarly
+        const forwardDelta = forwardOffset - (drone._prevForwardOffset || 0);
+        droneGroup.position.add(forwardVec.multiplyScalar(forwardDelta));
+        drone._prevForwardOffset = forwardOffset;
+
+        // Apply roll rotation (full 360 degrees = 2*PI radians)
+        droneGroup.rotation.z = drone.rollDirection * (p * Math.PI * 2);
+
+        // Apply inertia to velocity during roll (adds momentum for dramatic evasion)
+        if (drone.rollInertia && drone.rollInertia.lengthSq() > 0) {
+            // scale by delta and an inertia factor; use frame-rate-independent scalar
+            const inertiaScale = drone.rollInertiaFactor * delta * 60;
+            drone.velocity.add(drone.rollInertia.clone().multiplyScalar(inertiaScale));
+        }
+
+        // Save prev lateral offset
+        drone.rollPrevOffset = lateralOffset;
+
+        // Check if roll is complete
+        if (drone.rollProgress >= 1) {
+            drone.isRolling = false;
+            drone.rollProgress = 0;
+            droneGroup.rotation.z = 0; // reset to level
+            // clear temporary offsets and inertia (stop adding further impulse)
+            drone.rollPrevOffset = 0;
+            drone._prevForwardOffset = 0;
+            drone.rollInertia.set(0, 0, 0);
+        }
+    } else {
+        // Apply normal micro-movements only when not rolling
+        droneGroup.position.y += hoverY;
+        droneGroup.rotation.x += wobbleX;
+        droneGroup.rotation.z += wobbleZ;
+    }
+
+    // Update roll cooldown
+    if (drone.rollDelay > 0) {
+        drone.rollDelay = Math.max(0, drone.rollDelay - delta);
+    }
 
     updateCamera();
     renderer.render(scene, camera);

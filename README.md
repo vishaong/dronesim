@@ -23,6 +23,7 @@ npx http-server
 - **Q/E**: 좌/우 회전
 - **Space/Shift**: 상승/하강
 - **V**: 시점 전환 (FPS ↔ TPS)
+- **Z/C**: 좌/우 롤 기동 (360° 회전)
 
 ## 기능
 
