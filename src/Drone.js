@@ -14,7 +14,8 @@ export class Drone {
         this.maxSpeed = 2.0;
         this.drag = 0.1;
         this.bounceForce = 0.5;
-        this.stability = 0.8; // New parameter: 0.0 (unstable) to 1.0 (perfectly stable)
+        this.collisionRestitution = 0.5;
+        this.stability = 0.8; // 0.0 (unstable) to 1.0 (perfectly stable)
 
         // Health
         this.maxHealth = 100;
@@ -63,34 +64,44 @@ export class Drone {
         const armPositions = [
             [1, 0, 1], [1, 0, -1], [-1, 0, 1], [-1, 0, -1]
         ];
-
         this.rotors = [];
-        // Rotation directions: 0=FL(CW), 1=FR(CCW), 2=RL(CCW), 3=RR(CW)
-        const rotationDirections = [1, -1, -1, 1];
+        const rotationDirections = [1, -1, -1, 1]; // FL/CW, FR/CCW, RL/CCW, RR/CW
 
         armPositions.forEach((pos, index) => {
-            // Calculate diagonal arm configuration (X-shape)
-            const rotorX = pos[0] * 1.5;
-            const rotorZ = pos[2] * 1.5;
-            const armLength = Math.sqrt(rotorX * rotorX + rotorZ * rotorZ);
-            const armAngle = Math.atan2(rotorZ, rotorX);
-
+            // start point is the corner of the body (scaled to body half‑size)
+            const start = new THREE.Vector3(pos[0] * 0.6, pos[1], pos[2] * 0.6);
+            const end = new THREE.Vector3(pos[0] * 1.5, pos[1], pos[2] * 1.5);
+            const length = start.distanceTo(end);
+            const midpoint = start.clone().add(end).multiplyScalar(0.5);
+            const direction = new THREE.Vector3().subVectors(end, start).normalize();
+            const quaternion = new THREE.Quaternion();
+            quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
             const arm = new THREE.Mesh(
-                new THREE.CylinderGeometry(0.08, 0.08, armLength),
+                new THREE.CylinderGeometry(0.08, 0.08, length),
                 new THREE.MeshStandardMaterial({ color: 0x333333 })
             );
-            // Position arm at midpoint between body center and rotor
-            arm.position.set(rotorX / 2, pos[1], rotorZ / 2);
-            // Rotate to point from center to rotor
-            arm.rotation.y = armAngle;
-            arm.rotation.z = Math.PI / 2;
+            arm.position.copy(midpoint);
+            arm.quaternion.copy(quaternion);
             this.group.add(arm);
 
             const rotor = this.createRotor(rotationDirections[index]);
-            rotor.position.set(pos[0] * 1.5, pos[1], pos[2] * 1.5);
+            rotor.position.set(end.x, end.y, end.z);
             this.group.add(rotor);
             this.rotors.push(rotor);
+            this.rotors.push(rotor);
         });
+
+        // Landing Guide Line
+        const lineGeometry = new THREE.BufferGeometry();
+        const lineMaterial = new THREE.LineDashedMaterial({
+            color: 0xffff00,
+            dashSize: 0.5,
+            gapSize: 0.2,
+            scale: 1
+        });
+        this.guideLine = new THREE.Line(lineGeometry, lineMaterial);
+        this.guideLine.visible = false;
+        this.scene.add(this.guideLine);
     }
 
     reset() {
@@ -105,16 +116,48 @@ export class Drone {
         this.body.material.color.setHex(0xff0000);
     }
 
-    update(delta, keys) {
+    update(delta, keys, landingPad) {
         if (!this.isAlive) return;
-
         this.noiseTime += delta;
 
-        this.handlePhysics(delta);
-        this.handleInput(keys, delta); // Pass delta for noise calculation
-        this.handleAnimation(delta);
-        // handleHover is removed, integrated into handleInput/Physics via noise
-        this.updatePropellers();
+        if (this.landed) {
+            // Regenerate health
+            if (this.health < this.maxHealth) {
+                this.health = Math.min(this.maxHealth, this.health + this.healRate * delta);
+                // Visual feedback for healing could go here
+            }
+            this.handleInput(keys, delta); // Allow takeoff input
+            // Skip physics and animation when landed
+        } else {
+            this.handlePhysics(delta);
+            this.handleInput(keys, delta);
+            this.handleAnimation(delta);
+            this.updatePropellers();
+            this.checkLanding(landingPad);
+        }
+
+        // Update Guide Line
+        if (landingPad && this.isAlive) {
+            const padWorldPos = new THREE.Vector3();
+            landingPad.mesh.getWorldPosition(padWorldPos);
+            const dx = this.group.position.x - padWorldPos.x;
+            const dz = this.group.position.z - padWorldPos.z;
+            const dist = Math.sqrt(dx * dx + dz * dz);
+
+            if (dist < 10) {
+                this.guideLine.visible = true;
+                const points = [
+                    this.group.position.clone(),
+                    new THREE.Vector3(this.group.position.x, padWorldPos.y + landingPad.height / 2, this.group.position.z)
+                ];
+                this.guideLine.geometry.setFromPoints(points);
+                this.guideLine.computeLineDistances();
+            } else {
+                this.guideLine.visible = false;
+            }
+        } else {
+            this.guideLine.visible = false;
+        }
     }
 
     handlePhysics(delta) {
@@ -122,21 +165,15 @@ export class Drone {
             const dv = this.velocity.clone().multiplyScalar(delta * 60);
             this.group.position.add(dv);
             this.velocity.multiplyScalar(Math.max(0, 1 - this.drag * delta * 60));
-
             if (this.velocity.length() > this.maxSpeed) {
                 this.velocity.normalize().multiplyScalar(this.maxSpeed);
             }
         }
-
-        // Apply vertical instability (hover drift) based on stability
         if (!this.landed && !this.isRolling) {
             const instability = 1.0 - this.stability;
-            // Random vertical nudges
             const drift = (Math.sin(this.noiseTime * 2) + Math.sin(this.noiseTime * 5.1)) * 0.005 * instability;
             this.group.position.y += drift;
         }
-
-        // Boundaries
         this.group.position.y = Math.max(1, Math.min(100, this.group.position.y));
         this.group.position.x = Math.max(-240, Math.min(240, this.group.position.x));
         this.group.position.z = Math.max(-240, Math.min(240, this.group.position.z));
@@ -147,7 +184,7 @@ export class Drone {
             if (keys[' ']) {
                 this.landed = false;
                 this.landingZone = null;
-                this.velocity.set(0, 0.6, 0);
+                this.velocity.set(0, 2.0, 0);
             }
             return;
         }
@@ -156,45 +193,39 @@ export class Drone {
         const right = new THREE.Vector3(-1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.group.rotation.y);
 
         let tiltX = 0, tiltZ = 0;
+        const accel = this.speed * 0.5;
 
         if (keys['w']) {
-            this.group.position.add(forward.multiplyScalar(this.speed));
+            this.velocity.add(forward.multiplyScalar(accel));
             tiltX = 0.2;
         }
         if (keys['s']) {
-            this.group.position.add(forward.multiplyScalar(-this.speed));
+            this.velocity.add(forward.multiplyScalar(-accel));
             tiltX = -0.2;
         }
         if (keys['d']) {
-            this.group.position.add(right.multiplyScalar(this.speed));
+            this.velocity.add(right.multiplyScalar(accel));
             tiltZ = 0.2;
         }
         if (keys['a']) {
-            this.group.position.add(right.multiplyScalar(-this.speed));
+            this.velocity.add(right.multiplyScalar(-accel));
             tiltZ = -0.2;
         }
         if (keys['q']) this.group.rotation.y += this.rotationSpeed;
         if (keys['e']) this.group.rotation.y -= this.rotationSpeed;
-        if (keys[' ']) this.group.position.y += this.speed;
-        if (keys['shift']) this.group.position.y -= this.speed;
+        if (keys[' ']) this.velocity.y += accel;
+        if (keys['shift']) this.velocity.y -= accel;
 
-        // Roll trigger
         if ((keys['z'] || keys['c']) && !this.isRolling && this.rollDelay <= 0) {
             this.startRoll(keys['c'] ? 1 : -1);
         }
 
-        // Smooth tilting with stability noise
         if (!this.isRolling) {
-            // Calculate noise
             const instability = 1.0 - this.stability;
-            // Noise for pitch/roll (micro-corrections)
-            // Use different frequencies to make it look organic
             const noiseX = (Math.sin(this.noiseTime * 8) * 0.5 + Math.cos(this.noiseTime * 17) * 0.25) * 0.1 * instability;
             const noiseZ = (Math.cos(this.noiseTime * 7) * 0.5 + Math.sin(this.noiseTime * 19) * 0.25) * 0.1 * instability;
-
             const targetX = tiltX + noiseX;
             const targetZ = tiltZ + noiseZ;
-
             this.group.rotation.x += (targetX - this.group.rotation.x) * 0.1;
             this.group.rotation.z += (targetZ - this.group.rotation.z) * 0.1;
         }
@@ -220,30 +251,21 @@ export class Drone {
         if (this.isRolling) {
             this.rollProgress += this.rollSpeed;
             const p = Math.min(1, this.rollProgress);
-
-            // Lateral
             const lateralOffset = Math.sin(p * Math.PI / 2) * this.rollLateralDistance * this.rollDirection;
             const lateralDelta = lateralOffset - this.rollPrevOffset;
             const right = new THREE.Vector3(-1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.group.rotation.y);
             this.group.position.add(right.multiplyScalar(lateralDelta));
             this.rollPrevOffset = lateralOffset;
-
-            // Forward
             const forwardOffset = Math.sin(p * Math.PI / 2) * this.rollForwardDistance;
             const forwardDelta = forwardOffset - this._prevForwardOffset;
             const forwardVec = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.group.rotation.y);
             this.group.position.add(forwardVec.multiplyScalar(forwardDelta));
             this._prevForwardOffset = forwardOffset;
-
-            // Rotation
             this.group.rotation.z = this.rollDirection * (p * Math.PI * 2);
-
-            // Inertia
             if (this.rollInertia.lengthSq() > 0) {
                 const inertiaScale = this.rollInertiaFactor * delta * 60;
                 this.velocity.add(this.rollInertia.clone().multiplyScalar(inertiaScale));
             }
-
             if (this.rollProgress >= 1) {
                 this.isRolling = false;
                 this.rollProgress = 0;
@@ -253,7 +275,6 @@ export class Drone {
                 this.rollInertia.set(0, 0, 0);
             }
         }
-
         if (this.rollDelay > 0) {
             this.rollDelay = Math.max(0, this.rollDelay - delta);
         }
@@ -261,14 +282,11 @@ export class Drone {
 
     handleHover(delta) {
         if (this.isRolling || this.landed) return;
-
         this.hoverOffset += this.hoverSpeed;
         this.wobbleOffset += this.wobbleSpeed;
-
         const hoverY = Math.sin(this.hoverOffset) * this.hoverAmplitude;
         const wobbleX = Math.sin(this.wobbleOffset) * this.wobbleAmplitude;
         const wobbleZ = Math.cos(this.wobbleOffset * 1.3) * this.wobbleAmplitude;
-
         this.group.position.y += hoverY;
         this.group.rotation.x += wobbleX;
         this.group.rotation.z += wobbleZ;
@@ -277,16 +295,12 @@ export class Drone {
     createRotor(direction) {
         const rotorGroup = new THREE.Group();
         rotorGroup.userData.rotationDirection = direction;
-
-        // Central hub
         const hub = new THREE.Mesh(
             new THREE.CylinderGeometry(0.15, 0.15, 0.1),
             new THREE.MeshStandardMaterial({ color: 0x222222 })
         );
         hub.castShadow = true;
         rotorGroup.add(hub);
-
-        // Create 2 blades at 180° apart
         for (let i = 0; i < 2; i++) {
             const blade = new THREE.Mesh(
                 new THREE.BoxGeometry(1.2, 0.02, 0.15),
@@ -297,12 +311,10 @@ export class Drone {
                     side: THREE.DoubleSide
                 })
             );
-            blade.rotation.y = (Math.PI * i);
+            blade.rotation.y = Math.PI * i;
             blade.castShadow = true;
             rotorGroup.add(blade);
         }
-
-        // Rotor guard (protective ring)
         const guard = new THREE.Mesh(
             new THREE.TorusGeometry(0.7, 0.05, 8, 24),
             new THREE.MeshStandardMaterial({
@@ -311,10 +323,9 @@ export class Drone {
                 opacity: 0.8
             })
         );
-        guard.rotation.x = Math.PI / 2; // Make horizontal
+        guard.rotation.x = Math.PI / 2;
         guard.castShadow = true;
         rotorGroup.add(guard);
-
         return rotorGroup;
     }
 
@@ -325,14 +336,11 @@ export class Drone {
         });
     }
 
-
     checkCollisions(buildings) {
         if (!this.isAlive || this.landed || this.isRolling) return false;
-
         const droneBox = new THREE.Box3().setFromObject(this.group);
         const droneCenter = new THREE.Vector3();
         droneBox.getCenter(droneCenter);
-
         for (const building of buildings) {
             const buildingBox = new THREE.Box3().setFromObject(building);
             if (droneBox.intersectsBox(buildingBox)) {
@@ -343,22 +351,46 @@ export class Drone {
         return false;
     }
 
+    checkLanding(landingPad) {
+        if (!landingPad || !this.isAlive || this.isRolling) return;
+
+        // Get pad world position
+        const padWorldPos = new THREE.Vector3();
+        landingPad.mesh.getWorldPosition(padWorldPos);
+
+        // Check horizontal distance
+        const dx = this.group.position.x - padWorldPos.x;
+        const dz = this.group.position.z - padWorldPos.z;
+        const dist = Math.sqrt(dx * dx + dz * dz);
+
+        // Check vertical distance (drone should be slightly above pad)
+        const dy = this.group.position.y - (padWorldPos.y + landingPad.height / 2);
+
+        // Landing condition: close to center, close to surface, and moving slowly
+        if (dist < landingPad.radius && dy > 0 && dy < 2.0 && this.velocity.length() < 1.0 && this.velocity.y <= 0) {
+            if (!this.landed) {
+                this.landed = true;
+                this.landingZone = landingPad;
+                this.velocity.set(0, 0, 0);
+                // Snap to center of pad
+                this.group.position.x = padWorldPos.x;
+                this.group.position.z = padWorldPos.z;
+                this.group.position.y = padWorldPos.y + landingPad.height / 2 + 0.2; // Sit on top
+                this.group.rotation.x = 0;
+                this.group.rotation.z = 0;
+            }
+        }
+    }
+
     resolveCollision(buildingBox, droneBox, droneCenter) {
         const buildingCenter = new THREE.Vector3();
         buildingBox.getCenter(buildingCenter);
-
         const collisionNormal = new THREE.Vector3().subVectors(droneCenter, buildingCenter).normalize();
-
-        // Simple push out logic (simplified from main.js for brevity but effective)
-        // For a perfect port we might want the exact same logic, but this is usually sufficient
-        // Let's try to match the axis logic if possible
         const droneSize = new THREE.Vector3(); droneBox.getSize(droneSize);
         const buildingSize = new THREE.Vector3(); buildingBox.getSize(buildingSize);
-
         const xPen = (droneSize.x + buildingSize.x) / 2 - Math.abs(droneCenter.x - buildingCenter.x);
         const yPen = (droneSize.y + buildingSize.y) / 2 - Math.abs(droneCenter.y - buildingCenter.y);
         const zPen = (droneSize.z + buildingSize.z) / 2 - Math.abs(droneCenter.z - buildingCenter.z);
-
         if (xPen <= yPen && xPen <= zPen) {
             this.group.position.x += collisionNormal.x * xPen;
         } else if (yPen <= xPen && yPen <= zPen) {
@@ -366,16 +398,10 @@ export class Drone {
         } else {
             this.group.position.z += collisionNormal.z * zPen;
         }
-
         if (Date.now() - this.lastCollisionTime >= this.invulnerableTime) {
-            // Reflect velocity based on normal and restitution
-            // v' = v - 2 * (v . n) * n
             this.velocity.reflect(collisionNormal);
             this.velocity.multiplyScalar(this.collisionRestitution);
-
-            // Add bounce force (fixed impulse)
             this.velocity.addScaledVector(collisionNormal, this.bounceForce);
-
             this.takeDamage(this.collisionDamage);
             this.lastCollisionTime = Date.now();
         }
@@ -384,8 +410,7 @@ export class Drone {
     takeDamage(amount) {
         this.health = Math.max(0, this.health - amount);
         this.body.material.color.setHex(0xff0000);
-        setTimeout(() => this.body.material.color.setHex(0xff0000), 100); // Flash red
-
+        setTimeout(() => this.body.material.color.setHex(0xff0000), 100);
         if (this.health <= 0) {
             this.crash();
         }
@@ -393,6 +418,5 @@ export class Drone {
 
     crash() {
         this.isAlive = false;
-        // Simple crash animation logic could go here or be handled by Game
     }
 }

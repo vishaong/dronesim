@@ -109,7 +109,7 @@ class Game {
         const delta = this.clock.getDelta();
 
         if (this.drone.isAlive) {
-            this.drone.update(delta, this.keys);
+            this.drone.update(delta, this.keys, this.world.landingPad);
             this.drone.checkCollisions(this.world.buildings);
             this.checkCheckpoints();
             this.ui.updateHealth(this.drone.health, this.drone.maxHealth);

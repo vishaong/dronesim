@@ -40,7 +40,10 @@ export class World {
     }
 
     createBuildings() {
-        for (let i = 0; i < 20; i++) {
+        const buildingCount = 40;
+        this.landingPad = null; // Store landing pad data
+
+        for (let i = 0; i < buildingCount; i++) {
             const width = Math.random() * 10 + 5;
             const height = Math.random() * 40 + 10;
             const depth = Math.random() * 10 + 5;
@@ -58,6 +61,31 @@ export class World {
             building.geometry.computeBoundingBox();
             this.buildings.push(building);
             this.scene.add(building);
+
+            // Add landing pad to the last building
+            if (i === buildingCount - 1) {
+                const padRadius = Math.min(width, depth) * 0.4;
+                const padHeight = 0.5;
+                const pad = new THREE.Mesh(
+                    new THREE.CylinderGeometry(padRadius, padRadius, padHeight, 32),
+                    new THREE.MeshStandardMaterial({
+                        color: 0x00ff00,
+                        emissive: 0x004400,
+                        emissiveIntensity: 0.5
+                    })
+                );
+                pad.position.set(0, height / 2 + padHeight / 2, 0);
+                pad.receiveShadow = true;
+                building.add(pad); // Add as child of building
+
+                // Store world position and dimensions for collision detection
+                this.landingPad = {
+                    mesh: pad,
+                    radius: padRadius,
+                    height: padHeight,
+                    parent: building
+                };
+            }
         }
     }
 
