@@ -51,9 +51,9 @@ export class Drone {
     }
 
     createMesh() {
-        // Body
+        // Body - slimmer design
         this.body = new THREE.Mesh(
-            new THREE.BoxGeometry(2, 0.5, 2),
+            new THREE.BoxGeometry(1.2, 0.4, 1.2),
             new THREE.MeshStandardMaterial({ color: 0xff0000 })
         );
         this.body.castShadow = true;
@@ -64,25 +64,32 @@ export class Drone {
             [1, 0, 1], [1, 0, -1], [-1, 0, 1], [-1, 0, -1]
         ];
 
-        this.propellers = [];
+        this.rotors = [];
+        // Rotation directions: 0=FL(CW), 1=FR(CCW), 2=RL(CCW), 3=RR(CW)
+        const rotationDirections = [1, -1, -1, 1];
 
-        armPositions.forEach(pos => {
+        armPositions.forEach((pos, index) => {
+            // Calculate diagonal arm configuration (X-shape)
+            const rotorX = pos[0] * 1.5;
+            const rotorZ = pos[2] * 1.5;
+            const armLength = Math.sqrt(rotorX * rotorX + rotorZ * rotorZ);
+            const armAngle = Math.atan2(rotorZ, rotorX);
+
             const arm = new THREE.Mesh(
-                new THREE.CylinderGeometry(0.1, 0.1, 1.5),
+                new THREE.CylinderGeometry(0.08, 0.08, armLength),
                 new THREE.MeshStandardMaterial({ color: 0x333333 })
             );
-            arm.position.set(pos[0], pos[1], pos[2]);
+            // Position arm at midpoint between body center and rotor
+            arm.position.set(rotorX / 2, pos[1], rotorZ / 2);
+            // Rotate to point from center to rotor
+            arm.rotation.y = armAngle;
             arm.rotation.z = Math.PI / 2;
             this.group.add(arm);
 
-            const propeller = new THREE.Mesh(
-                new THREE.CylinderGeometry(0.8, 0.8, 0.1),
-                new THREE.MeshStandardMaterial({ color: 0x00ff00 })
-            );
-            propeller.position.set(pos[0] * 1.5, pos[1], pos[2] * 1.5);
-            propeller.castShadow = true;
-            this.group.add(propeller);
-            this.propellers.push(propeller);
+            const rotor = this.createRotor(rotationDirections[index]);
+            rotor.position.set(pos[0] * 1.5, pos[1], pos[2] * 1.5);
+            this.group.add(rotor);
+            this.rotors.push(rotor);
         });
     }
 
@@ -267,9 +274,57 @@ export class Drone {
         this.group.rotation.z += wobbleZ;
     }
 
-    updatePropellers() {
-        this.propellers.forEach(prop => prop.rotation.y += 0.3);
+    createRotor(direction) {
+        const rotorGroup = new THREE.Group();
+        rotorGroup.userData.rotationDirection = direction;
+
+        // Central hub
+        const hub = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.15, 0.15, 0.1),
+            new THREE.MeshStandardMaterial({ color: 0x222222 })
+        );
+        hub.castShadow = true;
+        rotorGroup.add(hub);
+
+        // Create 2 blades at 180° apart
+        for (let i = 0; i < 2; i++) {
+            const blade = new THREE.Mesh(
+                new THREE.BoxGeometry(1.2, 0.02, 0.15),
+                new THREE.MeshStandardMaterial({
+                    color: 0x00ff00,
+                    transparent: true,
+                    opacity: 0.7,
+                    side: THREE.DoubleSide
+                })
+            );
+            blade.rotation.y = (Math.PI * i);
+            blade.castShadow = true;
+            rotorGroup.add(blade);
+        }
+
+        // Rotor guard (protective ring)
+        const guard = new THREE.Mesh(
+            new THREE.TorusGeometry(0.7, 0.05, 8, 24),
+            new THREE.MeshStandardMaterial({
+                color: 0x444444,
+                transparent: true,
+                opacity: 0.8
+            })
+        );
+        guard.rotation.x = Math.PI / 2; // Make horizontal
+        guard.castShadow = true;
+        rotorGroup.add(guard);
+
+        return rotorGroup;
     }
+
+    updatePropellers() {
+        this.rotors.forEach(rotor => {
+            const direction = rotor.userData.rotationDirection;
+            rotor.rotation.y += 0.3 * direction;
+        });
+    }
+
 
     checkCollisions(buildings) {
         if (!this.isAlive || this.landed || this.isRolling) return false;
