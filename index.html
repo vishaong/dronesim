@@ -1,50 +1,73 @@
 <!DOCTYPE html>
 <html lang="ko">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Drone Simulator</title>
     <style>
-        body { margin: 0; overflow: hidden; font-family: Arial, sans-serif; }
-        canvas { display: block; }
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: Arial, sans-serif;
+        }
+
+        canvas {
+            display: block;
+        }
+
         #info {
             position: absolute;
             top: 10px;
             left: 10px;
             color: white;
-            background: rgba(0,0,0,0.7);
+            background: rgba(0, 0, 0, 0.7);
             padding: 15px;
             border-radius: 5px;
             font-size: 14px;
         }
+
         #health-container {
             position: absolute;
             top: 20px;
             right: 20px;
             width: 200px;
             height: 20px;
-            background: rgba(0,0,0,0.5);
+            background: rgba(0, 0, 0, 0.5);
             border-radius: 10px;
             overflow: hidden;
         }
+
         #health-bar {
             width: 100%;
             height: 100%;
             background: #2ecc71;
             transition: width 0.3s ease-in-out;
         }
+
+        #score-container {
+            position: absolute;
+            top: 50px;
+            right: 20px;
+            color: white;
+            font-size: 24px;
+            font-weight: bold;
+            text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.5);
+        }
+
         #game-over {
             display: none;
             position: absolute;
             top: 50%;
             left: 50%;
             transform: translate(-50%, -50%);
-            background: rgba(0,0,0,0.8);
+            background: rgba(0, 0, 0, 0.8);
             color: white;
             padding: 20px;
             border-radius: 10px;
             text-align: center;
         }
+
         #game-over button {
             margin-top: 10px;
             padding: 10px 20px;
@@ -54,65 +77,50 @@
             color: white;
             cursor: pointer;
         }
+
         #game-over button:hover {
             background: #27ae60;
         }
-            #physics-controls {
-                position: absolute;
-                bottom: 20px;
-                right: 20px;
-                background: rgba(0,0,0,0.7);
-                padding: 15px;
-                border-radius: 5px;
-                color: white;
-                font-size: 12px;
-                width: 250px;
-            }
-            .control-group {
-                margin-bottom: 10px;
-            }
-            .control-group label {
-                display: block;
-                margin-bottom: 5px;
-            }
-            .control-group .value {
-                float: right;
-                font-family: monospace;
-            }
-            .control-group input[type="range"] {
-                width: 100%;
-                margin: 5px 0;
-            }
-            #physics-controls h3 {
-                margin: 0 0 10px 0;
-                font-size: 14px;
-                color: #2ecc71;
-            }
-            .slider-container {
-                display: flex;
-                align-items: center;
-                gap: 10px;
-            }
-            input[type="range"] {
-                -webkit-appearance: none;
-                height: 5px;
-                background: #2c3e50;
-                border-radius: 5px;
-                flex-grow: 1;
-            }
-            input[type="range"]::-webkit-slider-thumb {
-                -webkit-appearance: none;
-                width: 15px;
-                height: 15px;
-                background: #2ecc71;
-                border-radius: 50%;
-                cursor: pointer;
-            }
-            input[type="range"]:hover::-webkit-slider-thumb {
-                background: #27ae60;
-            }
+
+        #physics-controls {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            background: rgba(0, 0, 0, 0.7);
+            padding: 15px;
+            border-radius: 5px;
+            color: white;
+            font-size: 12px;
+            width: 250px;
+        }
+
+        .control-group {
+            margin-bottom: 10px;
+        }
+
+        .control-group label {
+            display: block;
+            margin-bottom: 5px;
+        }
+
+        .control-group .value {
+            float: right;
+            font-family: monospace;
+        }
+
+        .control-group input[type="range"] {
+            width: 100%;
+            margin: 5px 0;
+        }
+
+        #physics-controls h3 {
+            margin: 0 0 10px 0;
+            font-size: 14px;
+            color: #2ecc71;
+        }
     </style>
 </head>
+
 <body>
     <div id="info">
         <div><strong>드론 시뮬레이터</strong></div>
@@ -127,46 +135,50 @@
     <div id="health-container">
         <div id="health-bar"></div>
     </div>
+    <div id="score-container">
+        Score: <span id="score-value">0</span>
+    </div>
     <div id="game-over">
         <h2>게임 오버!</h2>
         <p>드론이 파괴되었습니다.</p>
         <button onclick="window.restartGame()">재시작 (R)</button>
     </div>
-        <div id="physics-controls">
-            <h3>물리 엔진 파라미터</h3>
-            <div class="control-group">
-                <label>충돌 반동 강도 <span class="value" id="bounceForce-value">0.5</span></label>
-                <input type="range" id="bounceForce" min="0" max="2" step="0.1" value="0.5">
-            </div>
-            <div class="control-group">
-                <label>공기 저항 <span class="value" id="drag-value">0.1</span></label>
-                <input type="range" id="drag" min="0" max="0.5" step="0.01" value="0.1">
-            </div>
-            <div class="control-group">
-                <label>최대 속도 <span class="value" id="maxSpeed-value">2.0</span></label>
-                <input type="range" id="maxSpeed" min="0.5" max="5" step="0.1" value="2.0">
-            </div>
-            <div class="control-group">
-                <label>충돌 탄성 <span class="value" id="collisionRestitution-value">0.5</span></label>
-                <input type="range" id="collisionRestitution" min="0" max="1" step="0.05" value="0.5">
-            </div>
-            <div class="control-group">
-                <label>롤 횡이동 거리 <span class="value" id="rollLateral-value">2.0</span></label>
-                <input type="range" id="rollLateral" min="0" max="5" step="0.1" value="2.0">
-            </div>
-            <div class="control-group">
-                <label>롤 전방 이동 <span class="value" id="rollForward-value">0.5</span></label>
-                <input type="range" id="rollForward" min="0" max="2" step="0.05" value="0.5">
-            </div>
-            <div class="control-group">
-                <label>롤 속도 <span class="value" id="rollSpeed-value">0.15</span></label>
-                <input type="range" id="rollSpeed" min="0.05" max="0.5" step="0.01" value="0.15">
-            </div>
+    <div id="physics-controls">
+        <h3>물리 엔진 파라미터</h3>
+        <div class="control-group">
+            <label>충돌 반동 강도 <span class="value" id="bounceForce-value">0.5</span></label>
+            <input type="range" id="bounceForce" min="0" max="2" step="0.1" value="0.5">
         </div>
-    <script type="module" src="main.js"></script>
-    <script>
-        // Make restartGame globally accessible
-        window.restartGame = () => {};
-    </script>
+        <div class="control-group">
+            <label>공기 저항 <span class="value" id="drag-value">0.1</span></label>
+            <input type="range" id="drag" min="0" max="0.5" step="0.01" value="0.1">
+        </div>
+        <div class="control-group">
+            <label>최대 속도 <span class="value" id="maxSpeed-value">2.0</span></label>
+            <input type="range" id="maxSpeed" min="0.5" max="5" step="0.1" value="2.0">
+        </div>
+        <div class="control-group">
+            <label>충돌 탄성 <span class="value" id="collisionRestitution-value">0.5</span></label>
+            <input type="range" id="collisionRestitution" min="0" max="1" step="0.05" value="0.5">
+        </div>
+        <div class="control-group">
+            <label>롤 횡이동 거리 <span class="value" id="rollLateral-value">2.0</span></label>
+            <input type="range" id="rollLateral" min="0" max="5" step="0.1" value="2.0">
+        </div>
+        <div class="control-group">
+            <label>롤 전방 이동 <span class="value" id="rollForward-value">0.5</span></label>
+            <input type="range" id="rollForward" min="0" max="2" step="0.05" value="0.5">
+        </div>
+        <div class="control-group">
+            <label>롤 속도 <span class="value" id="rollSpeed-value">0.15</span></label>
+            <input type="range" id="rollSpeed" min="0.05" max="0.5" step="0.01" value="0.15">
+        </div>
+        <div class="control-group">
+            <label>자세 안정성 <span class="value" id="stability-value">0.8</span></label>
+            <input type="range" id="stability" min="0.0" max="1.0" step="0.05" value="0.8">
+        </div>
+    </div>
+    <script type="module" src="src/Game.js"></script>
 </body>
+
 </html>
